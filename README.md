@@ -14,7 +14,7 @@ For a current NGO walkthrough with matchmaking, see the [Unity NGO guide](https:
 2. Open **File > Build Settings**, select **Linux**, set **Server Build** (Dedicated Server), keep `Assets/Scenes/network` in the scene list and build to a `server` folder, for example `Builds/server/Server.x86_64`.
 3. The server starts itself (`NetworkManager.StartServer()` on a Server build), listens on `0.0.0.0:7777` (UDP) and quits when the last client leaves, so the Edgegap deployment ends with the match.
 
-## Containerize and push
+## Containerize
 
 Create a `Dockerfile` next to the `server` folder:
 
@@ -28,11 +28,42 @@ EXPOSE 7777/udp
 ENTRYPOINT ["/app/Server.x86_64", "-batchmode", "-nographics", "-logFile", "-"]
 ```
 
-Build it for `linux/amd64`, tag it with a timestamp such as `20261127-1814`, and push it to your Edgegap registry (credentials: Edgegap dashboard > Container Registry).
+```bash
+docker build --platform linux/amd64 -t spaceshooter-server:local .
+```
 
-## Create the application and deploy
+## Set up with the API
 
-In the [Edgegap dashboard](https://app.edgegap.com), create an application and a version that uses the image, with one port named `netcode`, `7777`, `UDP`, and **Restart policy: never**. The sample client looks for the port named `netcode`.
+One script does the Edgegap side through the [Edgegap API](https://docs.edgegap.com/), no dashboard needed: it creates your registry, logs in with short-lived credentials, pushes the image, deletes the credentials, then creates the application and a version with one port named `netcode` (`7777`, `UDP`) and **Restart policy: never**. The version name is a UTC timestamp such as `20261217-1530`.
+
+```powershell
+$env:EDGEGAP_API_TOKEN = "token <your API token>"     # dashboard: User Settings > Tokens
+./scripts/edgegap-setup.ps1 -Image spaceshooter-server:local
+```
+
+On macOS or Linux (needs `curl` and `jq`): `./scripts/edgegap-setup.sh --image spaceshooter-server:local`. The script is idempotent and prints the application name and version to use below. It only reads the token from the environment and writes nothing to tracked files.
+
+<details><summary>The same calls with curl</summary>
+
+```bash
+A="authorization: $EDGEGAP_API_TOKEN"
+# 1. registry (idempotent) and short-lived credentials
+curl -s -X POST https://api.edgegap.com/v3/container-registry -H "$A"
+curl -s -X POST https://api.edgegap.com/v3/container-registry/short-lived-credentials -H "$A" -H 'content-type: application/json' -d '{"label":"spaceshooter"}'
+# -> docker login registry.edgegap.com --username <username> --password-stdin   (password = "secret")
+docker tag spaceshooter-server:local registry.edgegap.com/<project>/ngo-2d-spaceshooter:20261217-1530
+docker push registry.edgegap.com/<project>/ngo-2d-spaceshooter:20261217-1530
+curl -s -X DELETE https://api.edgegap.com/v3/container-registry/short-lived-credentials/<id> -H "$A"
+# 2. application and version
+curl -s -X POST https://api.edgegap.com/v1/app -H "$A" -H 'content-type: application/json' -d '{"name":"ngo-2d-spaceshooter","is_active":true,"image":"<base64 icon>"}'
+curl -s -X POST https://api.edgegap.com/v1/app/ngo-2d-spaceshooter/version -H "$A" -H 'content-type: application/json' -d '{"name":"20261217-1530","is_active":true,"docker_repository":"registry.edgegap.com","docker_image":"<project>/ngo-2d-spaceshooter","docker_tag":"20261217-1530","req_cpu":1024,"req_memory":2048,"req_video":0,"max_duration":60,"restart_policy":"never","ports":[{"port":7777,"protocol":"UDP","to_check":true,"tls_upgrade":false,"name":"netcode"}]}'
+```
+
+</details>
+
+Prefer clicking? The [Edgegap dashboard](https://app.edgegap.com) offers the same steps.
+
+## Deploy and play
 
 Put the application name, the version name and an API token in the `EdgegapSampleHUD` component of the `network` scene (`appToken`, `appName`, `appVersionName`). The token is stored in the client build, so use it for local testing only. Build a Windows or Linux client and use **Create room & connect** to deploy a server and join it, or **Create room** and **Connect** from the list. In a real game the deployment call belongs on your backend.
 
